@@ -1,6 +1,6 @@
 # mini-wallet
 
-Учебный микросервисный backend электронного кошелька: регистрация, пополнение, переводы и история операций.
+Учебный микросервисный backend электронного кошелька: регистрация, пополнение, переводы и история операций
 
 **Стек:** Java 21 · Spring Boot 4.1 · Spring Security / JWT · PostgreSQL · Flyway · Kafka · Spring Cloud Gateway · nginx · OpenAPI · Docker Compose.
 
@@ -55,3 +55,7 @@ docker compose up --build -d --wait --wait-timeout 300
 - [HTTP API и авторизация](docs/api.md)
 - [Docker, локальная разработка и тесты](docs/docker.md)
 - [Архитектурные решения и границы реализации](docs/PROJECT.md)
+
+
+
+11111111111
