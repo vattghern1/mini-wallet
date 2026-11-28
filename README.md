@@ -55,7 +55,3 @@ docker compose up --build -d --wait --wait-timeout 300
 - [HTTP API и авторизация](docs/api.md)
 - [Docker, локальная разработка и тесты](docs/docker.md)
 - [Архитектурные решения и границы реализации](docs/PROJECT.md)
-
-
-
-11111111111
