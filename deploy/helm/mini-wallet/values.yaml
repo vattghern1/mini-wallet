@@ -1,0 +1,58 @@
+image:
+  repositoryPrefix: mini-wallet/
+  tag: dev
+  pullPolicy: IfNotPresent
+  pullSecret: ""
+postgres:
+  host: postgres
+  port: 5432
+  database: miniwallet
+  credentialsSecret: mini-wallet-db
+kafka:
+  bootstrapServers: kafka:9092
+jwt:
+  privateSecret: mini-wallet-jwt-private
+  publicConfigMap: mini-wallet-jwt-public
+management:
+  port: 9090
+  prometheus: false
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 512Mi
+probes:
+  periodSeconds: 5
+  timeoutSeconds: 3
+  startupFailureThreshold: 40
+services:
+  gateway-service:
+    port: 8085
+    digest: ""
+    env:
+      USER_SERVICE_URL: http://user-service:8084
+      PAYMENT_SERVICE_URL: http://payment-service:8082
+      LEDGER_SERVICE_URL: http://ledger-service:8081
+      STATEMENT_SERVICE_URL: http://statement-service:8083
+  user-service:
+    port: 8084
+    schema: user_service
+    digest: ""
+    jwtSigner: true
+  payment-service:
+    port: 8082
+    schema: payment
+    digest: ""
+    env:
+      LEDGER_BASEURL: http://ledger-service:8081
+  ledger-service:
+    port: 8081
+    schema: ledger
+    digest: ""
+    kafka: true
+  statement-service:
+    port: 8083
+    schema: statement
+    digest: ""
+    kafka: true

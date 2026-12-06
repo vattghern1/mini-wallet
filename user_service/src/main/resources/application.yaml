@@ -26,8 +26,8 @@ app:
   jwt:
     issuer: mini-wallet-user-service
     access-token-ttl: 15m
-    private-key: classpath:keys/jwt-private.pem
-    public-key: classpath:keys/jwt-public.pem
+    private-key: ${JWT_PRIVATE_KEY_LOCATION:file:../.local/jwt/jwt-private.pem}
+    public-key: ${JWT_PUBLIC_KEY_LOCATION:file:../.local/jwt/jwt-public.pem}
 
 server:
   port: 8084

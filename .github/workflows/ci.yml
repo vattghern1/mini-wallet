@@ -1,0 +1,170 @@
+name: mini-wallet CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      save-images:
+        description: Save the scanned images for the release job
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    name: Gitleaks and Semgrep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan tracked source and PR commits
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            bash scripts/ci/scan-secrets.sh "$PR_BASE" "$PR_HEAD"
+          else
+            bash scripts/ci/scan-secrets.sh
+          fi
+      - name: Semgrep CE Java report
+        run: |
+          mkdir -p reports
+          docker run --rm --network none \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/src \
+            --mount "type=bind,source=$PWD,target=/src,readonly" \
+            --mount "type=bind,source=$PWD/reports,target=/reports" \
+            --workdir /src semgrep/semgrep:1.150.0 semgrep scan \
+            --config .github/security/semgrep.yml --metrics off --disable-version-check --strict --no-git-ignore \
+            --json --output /reports/semgrep.json \
+            gateway-service/src user_service/src payment-service/src ledger-service/src statement_service/src
+      - name: Upload Semgrep report
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: semgrep-java
+          path: reports/semgrep.json
+          if-no-files-found: ignore
+
+  images:
+    name: Test and scan ${{ matrix.service }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: gateway-service
+            module: gateway-service
+          - service: user-service
+            module: user_service
+            schema: user_service
+          - service: payment-service
+            module: payment-service
+            schema: payment
+          - service: ledger-service
+            module: ledger-service
+            schema: ledger
+            kafka: true
+          - service: statement-service
+            module: statement_service
+            schema: statement
+            kafka: true
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165 # v5.0.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: ${{ matrix.module }}/pom.xml
+      - name: Start test PostgreSQL
+        if: matrix.schema != ''
+        run: docker compose up -d --wait --wait-timeout 120 postgres
+      - name: Start Kafka and provision the topic
+        if: matrix.kafka == true
+        run: |
+          docker compose up -d --wait --wait-timeout 150 kafka
+          docker compose run --rm --no-deps kafka-init
+      - name: Test Maven module
+        env:
+          MODULE: ${{ matrix.module }}
+          SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/miniwallet?currentSchema=${{ matrix.schema }}
+          SPRING_DATASOURCE_USERNAME: wallet
+          SPRING_DATASOURCE_PASSWORD: wallet
+          SPRING_KAFKA_BOOTSTRAPSERVERS: localhost:9092
+        run: |
+          bash scripts/test-module.sh "$MODULE"
+          test -n "$(find "$MODULE/target/surefire-reports" -name 'TEST-*.xml' -print -quit)"
+      - name: Build and verify the image
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: |
+          docker build --platform linux/amd64 --provenance=false \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -f "dockerfiles/$SERVICE.Dockerfile" -t "mini-wallet/$SERVICE:ci" .
+          bash scripts/ci/check-image-keys.sh "mini-wallet/$SERVICE:ci"
+          bash scripts/ci/scan-image.sh "mini-wallet/$SERVICE:ci" "reports/$SERVICE" "images/$SERVICE.tar"
+      - name: Upload tests, vulnerabilities and SBOM
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: checks-${{ matrix.service }}
+          path: |
+            reports/${{ matrix.service }}/
+            ${{ matrix.module }}/target/surefire-reports/TEST-*.xml
+          if-no-files-found: ignore
+      - name: Upload the checked image
+        if: inputs.save-images == true
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: image-${{ matrix.service }}
+          path: images/${{ matrix.service }}.tar
+          if-no-files-found: error
+          retention-days: 1
+      - name: Stop test services
+        if: always() && matrix.schema != ''
+        run: docker compose down --volumes
+
+  config:
+    name: Chart and scan policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Exercise the image policy
+        run: |
+          python3 scripts/ci/test-trivy-policy.py
+      - name: Check Compose and Helm
+        run: |
+          docker compose config --quiet
+          bash scripts/ci/install-kind-tools.sh helm
+          export PATH="$PWD/.local/bin:$PATH"
+          helm lint deploy/helm/mini-wallet -f deploy/helm/mini-wallet/values-kind.yaml --strict
+          helm template mini-wallet deploy/helm/mini-wallet -f deploy/helm/mini-wallet/values-kind.yaml >/dev/null
+
+  required:
+    name: mini-wallet-ci
+    runs-on: ubuntu-24.04
+    if: always()
+    needs: [source, images, config]
+    steps:
+      - name: Require each check to succeed
+        env:
+          SOURCE_RESULT: ${{ needs.source.result }}
+          IMAGES_RESULT: ${{ needs.images.result }}
+          CONFIG_RESULT: ${{ needs.config.result }}
+        run: |
+          printf 'Source=%s Images=%s Config=%s\n' "$SOURCE_RESULT" "$IMAGES_RESULT" "$CONFIG_RESULT"
+          [[ "$SOURCE_RESULT" == success && "$IMAGES_RESULT" == success && "$CONFIG_RESULT" == success ]]

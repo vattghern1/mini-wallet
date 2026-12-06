@@ -1,0 +1,23 @@
+rules:
+  - id: java-weak-digest
+    languages: [java]
+    severity: WARNING
+    message: Use a collision-resistant digest for new security-sensitive code.
+    patterns:
+      - pattern-either:
+          - pattern: java.security.MessageDigest.getInstance("MD5", ...)
+          - pattern: java.security.MessageDigest.getInstance("SHA-1", ...)
+  - id: java-weak-random
+    languages: [java]
+    severity: WARNING
+    message: Review whether this random value needs a cryptographically secure generator.
+    pattern: new java.util.Random(...)
+  - id: java-raw-sql-concatenation
+    languages: [java]
+    severity: WARNING
+    message: Review this SQL construction and use bound parameters for values.
+    patterns:
+      - pattern-either:
+          - pattern: $S.executeQuery($QUERY + $INPUT)
+          - pattern: $S.executeUpdate($QUERY + $INPUT)
+          - pattern: $S.execute($QUERY + $INPUT)

@@ -1,0 +1,144 @@
+{{- range $name, $service := .Values.services }}
+{{- $repository := default (printf "%s%s" $.Values.image.repositoryPrefix $name) $service.repository }}
+{{- $image := printf "%s:%s" $repository (default $.Values.image.tag $service.tag) }}
+{{- if $service.digest }}
+  {{- if not (regexMatch "^sha256:[a-f0-9]{64}$" $service.digest) }}
+    {{- fail (printf "invalid digest for %s" $name) }}
+  {{- end }}
+  {{- $image = printf "%s@%s" $repository $service.digest }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/part-of: mini-wallet
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+        app.kubernetes.io/instance: {{ $.Release.Name }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if $.Values.image.pullSecret }}
+      imagePullSecrets:
+        - name: {{ $.Values.image.pullSecret }}
+      {{- end }}
+      containers:
+        - name: app
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - name: http
+              containerPort: {{ $service.port }}
+            - name: management
+              containerPort: {{ $.Values.management.port }}
+          resources:
+            {{- toYaml (default $.Values.resources $service.resources) | nindent 12 }}
+          env:
+            - name: MANAGEMENT_SERVER_PORT
+              value: {{ $.Values.management.port | quote }}
+            - name: MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED
+              value: "true"
+            - name: MANAGEMENT_ENDPOINT_HEALTH_PROBES_ADDADDITIONALPATHS
+              value: "true"
+            - name: MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE
+              value: {{ ternary "readinessState,db" "readinessState" (not (empty $service.schema)) | quote }}
+            - name: MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE
+              value: {{ ternary "health,prometheus" "health" $.Values.management.prometheus | quote }}
+            {{- if $service.schema }}
+            - name: SPRING_DATASOURCE_URL
+              value: {{ printf "jdbc:postgresql://%s:%v/%s?currentSchema=%s" $.Values.postgres.host $.Values.postgres.port $.Values.postgres.database $service.schema | quote }}
+            - name: SPRING_DATASOURCE_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.postgres.credentialsSecret }}
+                  key: username
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.postgres.credentialsSecret }}
+                  key: password
+            - name: JWT_PUBLIC_KEY_LOCATION
+              value: file:/keys/public/jwt-public.pem
+            {{- end }}
+            {{- if $service.jwtSigner }}
+            - name: JWT_PRIVATE_KEY_LOCATION
+              value: file:/keys/private/jwt-private.pem
+            {{- end }}
+            {{- if $service.kafka }}
+            - name: SPRING_KAFKA_BOOTSTRAPSERVERS
+              value: {{ $.Values.kafka.bootstrapServers | quote }}
+            {{- end }}
+            {{- range $key, $value := $service.env }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: {{ $.Values.probes.periodSeconds }}
+            timeoutSeconds: {{ $.Values.probes.timeoutSeconds }}
+            failureThreshold: {{ $.Values.probes.startupFailureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: {{ $.Values.probes.periodSeconds }}
+            timeoutSeconds: {{ $.Values.probes.timeoutSeconds }}
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: {{ $.Values.probes.periodSeconds }}
+            timeoutSeconds: {{ $.Values.probes.timeoutSeconds }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if $service.schema }}
+            - name: jwt-public
+              mountPath: /keys/public
+              readOnly: true
+            {{- end }}
+            {{- if $service.jwtSigner }}
+            - name: jwt-private
+              mountPath: /keys/private
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
+        {{- if $service.schema }}
+        - name: jwt-public
+          configMap:
+            name: {{ $.Values.jwt.publicConfigMap }}
+        {{- end }}
+        {{- if $service.jwtSigner }}
+        - name: jwt-private
+          secret:
+            secretName: {{ $.Values.jwt.privateSecret }}
+            defaultMode: 0440
+        {{- end }}
+{{- end }}

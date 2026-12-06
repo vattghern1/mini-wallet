@@ -58,6 +58,12 @@ spring:
               filters:
                 - SetPath=/v3/api-docs
 
+management:
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+
 springdoc:
   swagger-ui:
     path: /swagger-ui.html
