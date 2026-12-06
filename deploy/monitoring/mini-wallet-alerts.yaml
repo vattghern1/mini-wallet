@@ -1,0 +1,12 @@
+groups:
+  - name: mini-wallet
+    rules:
+      - alert: StatementServiceUnavailable
+        expr: |
+          (up{job="mini-wallet",service="statement-service"} == 0)
+          or absent(up{job="mini-wallet",service="statement-service"})
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Prometheus cannot scrape a ready statement-service

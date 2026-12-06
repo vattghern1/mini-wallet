@@ -1,0 +1,125 @@
+name: Publish and smoke-test mini-wallet
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mini-wallet-ghcr
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main' && !github.event.repository.fork
+    uses: ./.github/workflows/ci.yml
+    with:
+      save-images: true
+
+  publish:
+    name: Publish the verified image archives
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: image-*
+          path: images
+      - name: Push to GHCR and record registry digests
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          jq -n --arg sha "$GITHUB_SHA" --arg runId "$GITHUB_RUN_ID" \
+            '{gitSha: $sha, runId: $runId, images: {}}' > release-images.json
+          for service in gateway-service user-service payment-service ledger-service statement-service; do
+            docker load -i "images/image-$service/$service.tar"
+            local_image="mini-wallet/$service:ci"
+            repository="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/mini-wallet-$service"
+            tagged="$repository:$GITHUB_SHA"
+            [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$local_image")" == linux/amd64 ]]
+            [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$local_image")" == "$GITHUB_SHA" ]]
+            docker tag "$local_image" "$tagged"
+            docker push "$tagged" | tee push.log
+            digest=$(awk '$2 == "digest:" {print $3}' push.log)
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            docker buildx imagetools inspect "$repository@$digest" >/dev/null
+            jq --arg svc "$service" --arg image "$repository@$digest" \
+              '.images[$svc] = {image: $image, platform: "linux/amd64",
+              sbomArtifact: ("checks-" + $svc), sbomFile: ("reports/" + $svc + "/sbom.cdx.json")}' \
+              release-images.json > release-images.tmp
+            mv release-images.tmp release-images.json
+          done
+      - name: Upload the release manifest
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: release-images
+          path: release-images.json
+          if-no-files-found: error
+
+  smoke:
+    name: Verify the GHCR release in kind
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-images
+      - name: Install tools and start kind
+        run: |
+          bash scripts/ci/install-kind-tools.sh
+          printf '%s\n' "$PWD/.local/bin" >> "$GITHUB_PATH"
+          .local/bin/kind create cluster --name mini-wallet --wait 120s
+      - name: Enable pulls of the release packages
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          kubectl --context kind-mini-wallet create namespace mini-wallet
+          kubectl --context kind-mini-wallet -n mini-wallet create secret docker-registry ghcr-pull \
+            --docker-server=ghcr.io --docker-username="$GITHUB_ACTOR" --docker-password="$GHCR_TOKEN"
+      - name: Deploy by digest
+        run: |
+          python3 scripts/release-values.py release-images.json > .local/release-values.json
+          bash scripts/deploy-kind.sh -f .local/release-values.json --set-string image.pullSecret=ghcr-pull
+      - name: Run wallet smoke
+        run: |
+          set -o pipefail
+          kubectl --context kind-mini-wallet -n mini-wallet port-forward service/gateway-service 18080:8085 \
+            > .local/port-forward.log 2>&1 &
+          port_forward=$!
+          trap 'kill "$port_forward" 2>/dev/null || true' EXIT
+          timeout 45 bash -c 'until curl -fsS http://127.0.0.1:18080/readyz >/dev/null 2>&1; do sleep 1; done'
+          python3 scripts/smoke_wallet.py --base-url http://127.0.0.1:18080 | tee .local/smoke.log
+      - name: Capture safe status on failure
+        if: failure()
+        run: |
+          mkdir -p .local
+          {
+            kubectl --context kind-mini-wallet -n mini-wallet get pods,services,pvc
+            kubectl --context kind-mini-wallet -n mini-wallet get events \
+              -o custom-columns=TYPE:.type,REASON:.reason,OBJECT:.involvedObject.name
+          } > .local/kind-status.log 2>&1 || true
+      - name: Upload smoke results
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250a479d7789f # v6.0.0
+        with:
+          name: release-smoke
+          path: |
+            .local/smoke.log
+            .local/kind-status.log
+          include-hidden-files: true
+          if-no-files-found: ignore

@@ -1,0 +1,7 @@
+postgres:
+  credentialsSecret: mini-wallet-db
+jwt:
+  privateSecret: mini-wallet-jwt-private
+  publicConfigMap: mini-wallet-jwt-public
+management:
+  prometheus: true

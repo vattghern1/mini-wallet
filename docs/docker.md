@@ -116,12 +116,19 @@ docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafk
 после пересоздания контейнера сохраняются сообщения, топики и consumer offsets.
 
 PostgreSQL использует `mini-wallet_pgdata`. Дополнительные Compose-файлы для
-подключения данных не требуются. Обычный `docker compose down` сохраняет оба тома,
-а `docker compose down -v` удаляет их вместе с данными.
+подключения данных не требуются. JWT-ключи хранятся в томах
+`mini-wallet_jwt_private` и `mini-wallet_jwt_public`. Обычный
+`docker compose down` сохраняет данные и ключи. Команда `docker compose down -v`
+удаляет все четыре тома. [Ротация ключей](operations.md#compose-и-ротация-jwt)
 
 ## Запуск Java-сервисов из IDE
 
-Нужен JDK 21. Сначала остановите контейнеры приложений и подготовьте инфраструктуру:
+Нужен JDK 21. Подготовьте отдельную IDE-пару командой
+`bash scripts/prepare-jwt.sh` из корня проекта в Git Bash или Bash.
+В конфигурациях IDE укажите рабочий каталог соответствующего Maven-модуля.
+Если запускаете из другого каталога, задайте `JWT_PUBLIC_KEY_LOCATION` и для
+`user_service` также `JWT_PRIVATE_KEY_LOCATION` как абсолютные URI `file:`.
+Затем остановите контейнеры приложений и подготовьте инфраструктуру.
 
 ```shell
 docker compose stop nginx gateway-service user-service ledger-service payment-service statement-service
@@ -154,10 +161,11 @@ payment → ledger и цепочку outbox → Kafka → statement.
 
 Интеграционная регрессия выписки проверяет запросы без дат, с одной границей и с
 обеими, включительность границ, сортировку, лимит и изоляцию владельцев / кошельков.
-Она работает с PostgreSQL из Compose и откатывает созданные строки:
+Она работает с PostgreSQL из Compose и откатывает созданные строки.
+Команда ниже использует временный JWT-ключ.
 
-```powershell
-.\statement_service\mvnw.cmd -f statement_service/pom.xml test
+```bash
+bash scripts/test-module.sh statement_service
 ```
 
 Для разработки запускайте Maven с JDK 21. Полный контейнерный запуск этого не требует.

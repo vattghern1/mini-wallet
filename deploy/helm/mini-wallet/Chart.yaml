@@ -1,0 +1,6 @@
+apiVersion: v2
+name: mini-wallet
+description: Five mini-wallet applications for the demo environment
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

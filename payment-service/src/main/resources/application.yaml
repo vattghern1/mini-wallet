@@ -33,7 +33,13 @@ ledger:
 app:
   jwt:
     issuer: mini-wallet-user-service
-    public-key: classpath:keys/jwt-public.pem
+    public-key: ${JWT_PUBLIC_KEY_LOCATION:file:../.local/jwt/jwt-public.pem}
+
+management:
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
 
 springdoc:
   paths-to-match: /api/v1/**

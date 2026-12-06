@@ -36,7 +36,7 @@ server:
 app:
   jwt:
     issuer: mini-wallet-user-service
-    public-key: classpath:keys/jwt-public.pem
+    public-key: ${JWT_PUBLIC_KEY_LOCATION:file:../.local/jwt/jwt-public.pem}
 
 springdoc:
   paths-to-match: /api/v1/**
